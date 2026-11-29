@@ -1,0 +1,2 @@
+# Tavares Faturas
+Aplicativo Android nativo offline. Gera PDF comercial A4, com valor mensal fixo, número de fatura próprio, NFS-e informada manualmente, competência e emissão do relógio do dispositivo e vencimento selecionado. Histórico local e exportação/compartilhamento. O prestador confirma o nome recebedor e configura endereço/contato apenas uma vez. Nenhuma NFS-e é emitida pelo aplicativo. O histórico não deve ser considerado backup; exporte os PDFs. APK de depuração assinado pelo runner; atualizações exigem assinatura estável.
