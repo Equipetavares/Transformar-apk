@@ -30,7 +30,9 @@ public class MainActivity extends Activity {
  private int dp(float n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
  private String fmt(Date d,String p){return new SimpleDateFormat(p,new Locale("pt","BR")).format(d);}
  private String get(String k){return prefs.getString(k,"");}
- private String issuer(){return prefs.getString("issuer","70.240.971 THIAGO DE OLIVEIRA TAVARES");}
+ private String issuer(){return "70.240.971 THIAGO DE OLIVEIRA TAVARES";}
+ private String issuerAddress(){return "Rua Francisca Beralde Paolini, 19, Anexo B, Caximba, Curitiba/PR, CEP 81495-010";}
+ private String issuerEmail(){return prefs.getString("email","equipe.tavarez@gmail.com");}
  private File folder(){File f=new File(getFilesDir(),"faturas");f.mkdirs();return f;}
  @Override public void onCreate(Bundle b){super.onCreate(b);prefs=getSharedPreferences("dados",MODE_PRIVATE);logo=BitmapFactory.decodeResource(getResources(),R.drawable.logo);getWindow().setStatusBarColor(BLACK);getWindow().setNavigationBarColor(BLACK); home(); if(!prefs.getBoolean("configured",false)) settings();}
  private TextView text(String s,int size,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(BLACK);if(bold)t.setTypeface(null,Typeface.BOLD);return t;}
@@ -66,11 +68,11 @@ public class MainActivity extends Activity {
  private void pickDate(){Calendar c=due==null?Calendar.getInstance():due;new DatePickerDialog(this,(v,y,m,d)->{due=Calendar.getInstance();due.clear();due.set(y,m,d);venc.setText(fmt(due.getTime(),"dd/MM/yyyy"));},c.get(Calendar.YEAR),c.get(Calendar.MONTH),c.get(Calendar.DAY_OF_MONTH)).show();}
  private void settings(){
   LinearLayout panel=new LinearLayout(this);panel.setOrientation(1);panel.setPadding(dp(20),0,dp(20),0);
-  String[] labels={"Razão social do favorecido (confirme)","Endereço comercial","E-mail","Telefone"};String[] values={issuer(),get("address"),get("email"),get("phone")};String[] keys={"issuer","address","email","phone"};EditText[] edits=new EditText[4];
-  for(int i=0;i<4;i++){panel.addView(text(labels[i],13,true));edits[i]=new EditText(this);edits[i].setSingleLine(true);edits[i].setFilters(new InputFilter[]{new InputFilter.LengthFilter(i==1?150:100)});edits[i].setText(values[i]);panel.addView(edits[i]);}
+  String[] labels={"Razão social do favorecido","Endereço comercial (CCMEI)","E-mail","Telefone (opcional)"};String[] values={issuer(),issuerAddress(),issuerEmail(),get("phone")};String[] keys={"issuer","address","email","phone"};EditText[] edits=new EditText[4];
+  for(int i=0;i<4;i++){panel.addView(text(labels[i],13,true));edits[i]=new EditText(this);edits[i].setSingleLine(true);edits[i].setFilters(new InputFilter[]{new InputFilter.LengthFilter(i==1?150:100)});edits[i].setText(values[i]);if(i<2)edits[i].setEnabled(false);panel.addView(edits[i]);}
   ScrollView s=new ScrollView(this);s.addView(panel);
-  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Dados fixos do prestador").setMessage("Confirme o favorecido e se o CNPJ "+CNPJ+" está cadastrado como chave PIX. Os demais dados ficam somente no seu aparelho.").setView(s).setPositiveButton("Salvar",null).setNegativeButton("Voltar",null).create();
-  dialog.setOnShowListener(v->dialog.getButton(-1).setOnClickListener(w->{if(val(edits[0]).isEmpty()){edits[0].setError("Obrigatório");return;}android.content.SharedPreferences.Editor ed=prefs.edit();for(int i=0;i<4;i++)ed.putString(keys[i],val(edits[i]));if(ed.putBoolean("configured",true).commit()){dialog.dismiss();}else toast("Falha ao salvar configuração.");}));dialog.show();
+  AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Dados fixos do prestador").setMessage("Dados do prestador conforme CCMEI. Confirme se o CNPJ "+CNPJ+" está cadastrado como chave PIX. Os demais dados ficam somente no seu aparelho.").setView(s).setPositiveButton("Salvar",null).setNegativeButton("Voltar",null).create();
+  dialog.setOnShowListener(v->dialog.getButton(-1).setOnClickListener(w->{if(val(edits[0]).isEmpty()){edits[0].setError("Obrigatório");return;}android.content.SharedPreferences.Editor ed=prefs.edit();for(int i=2;i<4;i++)ed.putString(keys[i],val(edits[i]));if(ed.putBoolean("configured",true).commit()){dialog.dismiss();}else toast("Falha ao salvar configuração.");}));dialog.show();
  }
  private void toast(String s){Toast.makeText(this,s,Toast.LENGTH_LONG).show();}
  private JSONArray records(){try{return new JSONArray(prefs.getString("history","[]"));}catch(Exception e){return new JSONArray();}}
@@ -121,8 +123,8 @@ public class MainActivity extends Activity {
    txt(c,r.getString("id"),30,130,12,true);right(c,"Emissão: "+r.getString("date"),565,130,11,false);
    section(c,143,126,"DADOS DO PRESTADOR");
    txt(c,"Tavares Soluções Administrativas",34,180,12,true);wrap(c,"Razão social: "+issuer(),34,187,527,10,false,2);
-   txt(c,"CNPJ: "+CNPJ,34,216,10,false);wrap(c,"Endereço: "+(get("address").isEmpty()?"Curitiba/PR":get("address")),34,222,527,10,false,2);
-   wrap(c,"E-mail: "+(get("email").isEmpty()?"—":get("email"))+"   •   Telefone: "+(get("phone").isEmpty()?"—":get("phone")),34,248,527,9,false,2);
+   txt(c,"CNPJ: "+CNPJ+"  |  Microempreendedor Individual (MEI)",34,216,10,false);wrap(c,"Endereço: "+issuerAddress(),34,222,527,10,false,2);
+   wrap(c,"E-mail: "+issuerEmail()+(get("phone").isEmpty()?"":"   •   Telefone: "+get("phone")),34,248,527,9,false,2);
    section(c,280,112,"DADOS DO CONTRATANTE");
    wrap(c,"Razão social: "+r.getString("client"),34,308,527,10,true,2);
    txt(c,"CNPJ/CPF: "+r.getString("doc"),34,342,10,false);wrap(c,"Endereço: "+r.getString("address"),34,349,527,10,false,2);wrap(c,"E-mail: "+r.getString("email"),34,375,527,9,false,1);
