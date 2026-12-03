@@ -136,6 +136,8 @@ public class MainActivity extends Activity {
         });
     }
     private void armWrite(){
+        if(busy){status.setText("Aguarde a operação em andamento.");return;}
+        finishScan();
         String s=input.getText().toString().trim(); int k=kind.getSelectedItemPosition();
         if(s.isEmpty()){input.setError("Preencha o conteúdo"); return;}
         try {
@@ -150,13 +152,15 @@ public class MainActivity extends Activity {
                     s=s.replaceFirst("^@","");
                     if(!s.matches("[A-Za-z0-9._]+")) throw new IllegalArgumentException("Informe o perfil ou um link completo.");
                     s="https://www.instagram.com/"+s+"/";
-                } else if(!s.contains("://")) s="https://"+s;
-                Uri uri=Uri.parse(s);
-                if(!("https".equalsIgnoreCase(uri.getScheme())||"http".equalsIgnoreCase(uri.getScheme()))||uri.getHost()==null||s.matches(".*\\s.*")) throw new IllegalArgumentException("Informe um link HTTP ou HTTPS válido.");
-                rec=NdefRecord.createUri(uri);
+                }
+                rec=NdefRecord.createUri(WebLink.normalize(s));
             }
             arm(Action.WRITE,new NdefMessage(rec),batch.isChecked());
-        }catch(Exception e){status.setText(e.getMessage());}
+        }catch(IllegalArgumentException e){
+            finishScan();
+            input.setError(e.getMessage());
+            status.setText("Link não gravado. Corrija o endereço no campo acima.");
+        }
     }
     private void openNfcSettings(){
         if(busy)return;
