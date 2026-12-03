@@ -6,6 +6,7 @@ import android.content.*;
 import android.database.Cursor;
 import android.graphics.*;
 import android.net.Uri;
+import android.nfc.NfcAdapter;
 import android.provider.OpenableColumns;
 import android.view.*;
 import android.widget.*;
@@ -15,6 +16,7 @@ import java.util.concurrent.*;
 import java.util.zip.*;
 
 public class GalleryActivity extends Activity {
+    private NfcAdapter galleryReader;
     private static final int IMPORT=100, BACKUP=101, RESTORE=102;
     private static final int INK=0xff123a4a, GREEN=0xff007060;
     private final ExecutorService io=Executors.newSingleThreadExecutor(), thumbs=Executors.newFixedThreadPool(2);
@@ -55,6 +57,23 @@ public class GalleryActivity extends Activity {
         layout.addView(grid,new LinearLayout.LayoutParams(-1,0,1));
         grid.setOnItemClickListener((p,v,pos,id)->{if(!busy&&pos<photos.size())viewPhoto(photos.get(pos));});
         refreshAlbums();
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        galleryReader=NfcAdapter.getDefaultAdapter(this);
+        if(galleryReader!=null){
+            try{
+                galleryReader.enableReaderMode(this,tag->{},
+                    MainActivity.POLL_FLAGS|NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK,null);
+            }catch(RuntimeException ignored){galleryReader=null;}
+        }
+    }
+    @Override protected void onPause(){
+        if(galleryReader!=null){
+            try{galleryReader.disableReaderMode(this);}catch(RuntimeException ignored){}
+            galleryReader=null;
+        }
+        super.onPause();
     }
     @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("album",current);b.putString("import",importAlbum);}
     private File[] directories(){File[] a=root.listFiles(File::isDirectory);if(a==null)return new File[0];Arrays.sort(a,Comparator.comparing(File::getName,String.CASE_INSENSITIVE_ORDER));return a;}

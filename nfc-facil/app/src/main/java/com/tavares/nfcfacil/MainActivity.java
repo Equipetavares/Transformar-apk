@@ -22,7 +22,7 @@ public class MainActivity extends Activity {
     private TextView status, result, counter;
     private CheckBox batch;
     private enum Action { READ, WRITE, ERASE, DETECT }
-    private static final int POLL_FLAGS = NfcAdapter.FLAG_READER_NFC_A
+    static final int POLL_FLAGS = NfcAdapter.FLAG_READER_NFC_A
         | NfcAdapter.FLAG_READER_NFC_B | NfcAdapter.FLAG_READER_NFC_F
         | NfcAdapter.FLAG_READER_NFC_V | NfcAdapter.FLAG_READER_NFC_BARCODE
         | NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS;
@@ -37,9 +37,10 @@ public class MainActivity extends Activity {
             this.action=action;this.message=message;this.batch=batch;
         }
     }
-    // Scan state is owned by the main thread. Each callback holds its own scan token.
-    private Scan scan;
-    private boolean busy, resumed, readerActive, receiverRegistered;
+    // The main thread owns operations; the NFC callback snapshots the armed operation.
+    private volatile Scan scan;
+    private boolean busy, resumed, readerActive, rawReader, receiverRegistered;
+    private int readerGeneration;
     private int count, detections;
     private TextView radioState, diagnostic;
     private final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
@@ -55,9 +56,17 @@ public class MainActivity extends Activity {
     private final BroadcastReceiver nfcState=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){
             refreshRadio();
-            if(adapter!=null&&!adapter.isEnabled()&&scan!=null){
-                finishScan();
-                status.setText("NFC desligado. Ative-o e escolha a operação novamente.");
+            if(!resumed||adapter==null)return;
+            if(adapter.isEnabled()){
+                if(!ensureReader(scan!=null&&scan.action==Action.DETECT)){
+                    status.setText("Não foi possível iniciar o leitor NFC.");
+                }
+            }else{
+                if(scan!=null){
+                    finishScan();
+                    status.setText("NFC desligado. Ative-o e escolha a operação novamente.");
+                }
+                stopReader();
             }
         }
     };
@@ -98,7 +107,7 @@ public class MainActivity extends Activity {
         button(root,"Minha galeria de fotos",()->{if(!busy)startActivity(new Intent(this,GalleryActivity.class));}).setTextColor(GREEN);
         radioState=text("",14,GREEN);root.addView(radioState);refreshRadio();
         button(root,"Configurações NFC do celular",this::openNfcSettings);
-        root.addView(text("Grave suas placas em três passos: escolha, cole e aproxime.",16,INK));
+        root.addView(text("Escolha Ler ou Gravar antes de aproximar o chip. Para abrir o link gravado, saia do app e aproxime o chip de novo.",16,INK));
         root.addView(text("1. O que deseja gravar?",17,INK));
         kind=new Spinner(this);
         String[] types={"Link / site / cartão digital","Avaliações Google","WhatsApp","Instagram","Texto livre"};
@@ -180,26 +189,44 @@ public class MainActivity extends Activity {
         Scan next=new Scan(action,message,again);
         scan=next;
         result.setText("");
-        status.setText("Aproxime um chip da traseira do celular e mantenha-o parado.");
-        int flags=POLL_FLAGS;
-        // Skipping the NDEF probe is for hardware detection only: it hides NDEF technologies.
-        if(action==Action.DETECT)flags|=NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK;
-        try{
-            adapter.enableReaderMode(this,tag->runOnUiThread(()->acceptTag(next,tag)),flags,null);
-            readerActive=true;
-            waitForTag();
-        }catch(RuntimeException e){
+        status.setText("Aproxime o chip da traseira do celular. Se já estava encostado, afaste e aproxime de novo.");
+        if(ensureReader(action==Action.DETECT))waitForTag();
+        else{
             finishScan();
-            status.setText("Não foi possível iniciar o leitor NFC: "+e.getClass().getSimpleName());
+            status.setText("Não foi possível iniciar o leitor NFC. Volte ao app e tente novamente.");
         }
+    }
+    private boolean ensureReader(boolean raw){
+        if(!resumed||adapter==null||!adapter.isEnabled())return false;
+        if(readerActive&&rawReader==raw)return true;
+        int nextGeneration=readerGeneration+1;
+        int flags=POLL_FLAGS;
+        // Raw detection is separate because it hides the NDEF technologies used for I/O.
+        if(raw)flags|=NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK;
+        try{
+            adapter.enableReaderMode(this,tag->{
+                Scan armed=scan;
+                if(armed!=null)timer.post(()->{
+                    if(readerGeneration==nextGeneration)acceptTag(armed,tag);
+                });
+            },flags,null);
+            readerGeneration=nextGeneration;
+            readerActive=true;
+            rawReader=raw;
+            return true;
+        }catch(RuntimeException e){return false;}
     }
     private void waitForTag(){
         timer.removeCallbacks(timeout);
         timer.postDelayed(timeout,WAIT_MS);
     }
     private void finishScan(){
+        // Keep reader mode active even when idle so the system cannot dispatch URLs.
         scan=null;
         timer.removeCallbacks(timeout);
+    }
+    private void stopReader(){
+        readerGeneration++;
         if(readerActive){
             try{adapter.disableReaderMode(this);}catch(RuntimeException ignored){}
             readerActive=false;
@@ -213,6 +240,9 @@ public class MainActivity extends Activity {
             else registerReceiver(nfcState,filter);
             receiverRegistered=true;
         }
+        if(adapter!=null&&adapter.isEnabled()&&!ensureReader(false)){
+            status.setText("Não foi possível iniciar o leitor NFC.");
+        }
     }
     @Override protected void onPause(){
         resumed=false;
@@ -220,6 +250,7 @@ public class MainActivity extends Activity {
             finishScan();
             status.setText("Sessão interrompida. Escolha a operação novamente. Se estava gravando, leia o chip para conferir.");
         }
+        stopReader();
         if(receiverRegistered){unregisterReceiver(nfcState);receiverRegistered=false;}
         super.onPause();
     }
