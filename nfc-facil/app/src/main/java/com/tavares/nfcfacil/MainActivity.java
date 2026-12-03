@@ -38,11 +38,18 @@ public class MainActivity extends Activity implements NfcAdapter.ReaderCallback 
     }
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
-        if(Build.VERSION.SDK_INT>=35) getWindow().setDecorFitsSystemWindows(true);
+        if(Build.VERSION.SDK_INT>=35) getWindow().setDecorFitsSystemWindows(false);
         adapter=NfcAdapter.getDefaultAdapter(this);
         ScrollView scroll=new ScrollView(this); scroll.setFillViewport(true);
         LinearLayout root=new LinearLayout(this); root.setOrientation(1); root.setPadding(dp(22),dp(24),dp(22),dp(24));
         root.setBackgroundColor(Color.rgb(247,250,250)); scroll.addView(root); setContentView(scroll);
+        if(Build.VERSION.SDK_INT>=35) {
+            scroll.setOnApplyWindowInsetsListener((v,insets)->{
+                android.graphics.Insets bars=insets.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());
+                v.setPadding(bars.left,bars.top,bars.right,bars.bottom); return insets;
+            });
+            scroll.requestApplyInsets();
+        }
         TextView heading=text("NFC Fácil",32,INK); heading.setTypeface(null,Typeface.BOLD); root.addView(heading);
         root.addView(text("Grave suas placas em três passos: escolha, cole e aproxime.",16,INK));
         root.addView(text("1. O que deseja gravar?",17,INK));
