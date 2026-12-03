@@ -1,4 +1,4 @@
-name: NFC Fácil - APK
+name: Tavares NFC - APK
 on:
   push:
     branches: [nfc-facil]
