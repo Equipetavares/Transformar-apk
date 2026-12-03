@@ -50,7 +50,8 @@ public class MainActivity extends Activity implements NfcAdapter.ReaderCallback 
             });
             scroll.requestApplyInsets();
         }
-        TextView heading=text("NFC Fácil",32,INK); heading.setTypeface(null,Typeface.BOLD); root.addView(heading);
+        TextView heading=text("Tavares NFC",32,INK); heading.setTypeface(null,Typeface.BOLD); root.addView(heading);
+        button(root,"Minha galeria de fotos",()->{mode="idle";startActivity(new Intent(this,GalleryActivity.class));}).setTextColor(GREEN);
         root.addView(text("Grave suas placas em três passos: escolha, cole e aproxime.",16,INK));
         root.addView(text("1. O que deseja gravar?",17,INK));
         kind=new Spinner(this);
