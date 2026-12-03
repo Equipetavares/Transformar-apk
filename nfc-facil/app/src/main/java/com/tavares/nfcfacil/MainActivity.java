@@ -14,43 +14,57 @@ import android.widget.*;
 import java.nio.charset.StandardCharsets;
 import java.io.IOException;
 import java.util.Arrays;
-import java.util.concurrent.atomic.AtomicBoolean;
 
-public class MainActivity extends Activity implements NfcAdapter.ReaderCallback {
+public class MainActivity extends Activity {
     private NfcAdapter adapter;
     private EditText input;
     private Spinner kind;
     private TextView status, result, counter;
     private CheckBox batch;
-    private volatile String mode = "idle";
-    private volatile NdefMessage pending;
-    private volatile boolean repeat;
-    private final AtomicBoolean busy = new AtomicBoolean();
-    private int count = 0;
-    private int detections=0;
+    private enum Action { READ, WRITE, ERASE, DETECT }
+    private static final int POLL_FLAGS = NfcAdapter.FLAG_READER_NFC_A
+        | NfcAdapter.FLAG_READER_NFC_B | NfcAdapter.FLAG_READER_NFC_F
+        | NfcAdapter.FLAG_READER_NFC_V | NfcAdapter.FLAG_READER_NFC_BARCODE
+        | NfcAdapter.FLAG_READER_NO_PLATFORM_SOUNDS;
+    private static final long WAIT_MS=45000;
+    private static final class Scan {
+        final Action action;
+        final NdefMessage message;
+        final boolean batch;
+        final java.util.HashSet<String> completed=new java.util.HashSet<>();
+        String verifyUid;
+        Scan(Action action,NdefMessage message,boolean batch){
+            this.action=action;this.message=message;this.batch=batch;
+        }
+    }
+    // Scan state is owned by the main thread. Each callback holds its own scan token.
+    private Scan scan;
+    private boolean busy, resumed, readerActive, receiverRegistered;
+    private int count, detections;
     private TextView radioState, diagnostic;
-    private Spinner transport;
-    private boolean readerActive=false, dispatchActive=false, resumed=false;
     private final java.util.concurrent.ExecutorService worker=java.util.concurrent.Executors.newSingleThreadExecutor();
     private final Handler timer=new Handler(Looper.getMainLooper());
     private final Runnable timeout=()->{
-        if(!busy.get()&&!mode.equals("idle")) {
-            mode="idle";
-            status.setText("Nenhum chip detectado. Retire a capa, deslize a tag pela traseira e tente outro modo NFC.");
-        }
+        if(scan==null||busy)return;
+        boolean verification=scan.verifyUid!=null;
+        finishScan();
+        status.setText(verification
+            ?"A gravação não foi confirmada. Toque em Ler NFC e confira o conteúdo."
+            :"Nenhum chip detectado. Retire a capa, afaste o chip e aproxime-o de novo pela traseira. Se não funcionar, toque em Testar detecção.");
     };
     private final BroadcastReceiver nfcState=new BroadcastReceiver(){
         @Override public void onReceive(Context c,Intent i){
             refreshRadio();
-            if(adapter!=null&&adapter.isEnabled()&&resumed) configureTransport();
-            else {mode="idle";timer.removeCallbacks(timeout);}
+            if(adapter!=null&&!adapter.isEnabled()&&scan!=null){
+                finishScan();
+                status.setText("NFC desligado. Ative-o e escolha a operação novamente.");
+            }
         }
     };
-    private boolean receiverRegistered=false;
-    private final java.util.HashSet<String> batchIds=new java.util.HashSet<>();
     private String tagInfo(Tag t){
         StringBuilder id=new StringBuilder();
-        for(byte b:t.getId())id.append(String.format(java.util.Locale.US,"%02X",b&255));
+        byte[] uid=t.getId();
+        if(uid!=null)for(byte b:uid)id.append(String.format(java.util.Locale.US,"%02X",b&255));
         return "UID: "+id+"\nTecnologias: "+Arrays.toString(t.getTechList()).replace("android.nfc.tech.","");
     }
     private void refreshRadio(){
@@ -81,9 +95,9 @@ public class MainActivity extends Activity implements NfcAdapter.ReaderCallback 
             scroll.requestApplyInsets();
         }
         TextView heading=text("Tavares NFC",32,INK); heading.setTypeface(null,Typeface.BOLD); root.addView(heading);
-        button(root,"Minha galeria de fotos",()->{mode="idle";startActivity(new Intent(this,GalleryActivity.class));}).setTextColor(GREEN);
+        button(root,"Minha galeria de fotos",()->{if(!busy)startActivity(new Intent(this,GalleryActivity.class));}).setTextColor(GREEN);
         radioState=text("",14,GREEN);root.addView(radioState);refreshRadio();
-        button(root,"Configurações NFC do celular",()->{mode="idle";startActivity(new Intent(Settings.ACTION_NFC_SETTINGS));});
+        button(root,"Configurações NFC do celular",this::openNfcSettings);
         root.addView(text("Grave suas placas em três passos: escolha, cole e aproxime.",16,INK));
         root.addView(text("1. O que deseja gravar?",17,INK));
         kind=new Spinner(this);
@@ -95,30 +109,21 @@ public class MainActivity extends Activity implements NfcAdapter.ReaderCallback 
         input=new EditText(this); input.setTextSize(17); input.setSingleLine(false); input.setMinLines(2);
         input.setHint("https://..."); root.addView(input,new LinearLayout.LayoutParams(-1,-2));
         batch=new CheckBox(this); batch.setText("Gravar vários chips com o mesmo conteúdo"); root.addView(batch);
-        counter=text("Gravados nesta sessão: 0",14,GREEN); root.addView(counter);
-        button(root,"3. Gravar NFC",()->armWrite()).setTextColor(GREEN);
-        button(root,"Ler um chip",()->arm("read",null,false));
-        button(root,"Testar detecção do chip",()->arm("detect",null,false));
-        root.addView(text("Modo de comunicação NFC",14,INK));
-        transport=new Spinner(this);
-        String[] methods={"Automático Android (recomendado)","Leitor nativo NDEF","Diagnóstico bruto (somente detecção)"};
-        ArrayAdapter<String> modes=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,methods);
-        modes.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);transport.setAdapter(modes);
-        transport.setSelection(getPreferences(MODE_PRIVATE).getInt("transport",0));
-        root.addView(transport,new LinearLayout.LayoutParams(-1,dp(48)));
-        transport.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            public void onNothingSelected(AdapterView<?> p){}
-            public void onItemSelected(AdapterView<?> p,View v,int pos,long id){
-                if(busy.get())return;
-                getPreferences(MODE_PRIVATE).edit().putInt("transport",pos).apply();
-                mode="idle";timer.removeCallbacks(timeout);configureTransport();
-            }
-        });
+        counter=text("Gravados e verificados nesta sessão: 0",14,GREEN); root.addView(counter);
+        button(root,"3. Gravar NFC",this::armWrite).setTextColor(GREEN);
+        button(root,"Ler NFC",()->arm(Action.READ,null,false));
+        button(root,"Testar detecção do chip",()->arm(Action.DETECT,null,false));
+        status=text("Pronto. Escolha uma operação.",17,GREEN);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        status.setTypeface(null,Typeface.BOLD);root.addView(status);
         button(root,"Apagar conteúdo",()->new AlertDialog.Builder(this).setTitle("Apagar chip?")
-          .setMessage("O conteúdo NDEF será substituído por um registro vazio. Aproxime somente o chip correto.")
-          .setNegativeButton("Cancelar",null).setPositiveButton("Continuar",(d,w)->arm("erase",new NdefMessage(new NdefRecord(NdefRecord.TNF_EMPTY,null,null,null)),false)).show());
-        button(root,"Cancelar operação",()->{if(busy.get()){status.setText("A operação física já começou. Mantenha o chip próximo.");return;}mode="idle";timer.removeCallbacks(timeout);status.setText("Operação cancelada.");});
-        status=text("Pronto. Escolha uma operação.",17,GREEN); status.setTypeface(null,Typeface.BOLD); root.addView(status);
+          .setMessage("O conteúdo do chip será substituído por um registro vazio. Aproxime somente o chip correto.")
+          .setNegativeButton("Cancelar",null).setPositiveButton("Continuar",(d,w)->arm(Action.ERASE,
+             new NdefMessage(new NdefRecord(NdefRecord.TNF_EMPTY,null,null,null)),false)).show());
+        button(root,"Cancelar operação",()->{
+            if(busy){status.setText("A operação já começou. Mantenha o chip próximo.");return;}
+            finishScan();status.setText("Operação cancelada.");
+        });
         diagnostic=text("Detecções nesta sessão: 0",14,INK);diagnostic.setTextIsSelectable(true);root.addView(diagnostic);
         result=text("",15,INK); result.setTextIsSelectable(true); root.addView(result);
         button(root,"Copiar resultado",()->{((android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(ClipData.newPlainText("NFC",result.getText()));});
@@ -150,141 +155,175 @@ public class MainActivity extends Activity implements NfcAdapter.ReaderCallback 
                 if(!("https".equalsIgnoreCase(uri.getScheme())||"http".equalsIgnoreCase(uri.getScheme()))||uri.getHost()==null||s.matches(".*\\s.*")) throw new IllegalArgumentException("Informe um link HTTP ou HTTPS válido.");
                 rec=NdefRecord.createUri(uri);
             }
-            arm("write",new NdefMessage(rec),batch.isChecked());
+            arm(Action.WRITE,new NdefMessage(rec),batch.isChecked());
         }catch(Exception e){status.setText(e.getMessage());}
     }
-    private void arm(String action,NdefMessage msg,boolean again){
-        if(busy.get()){status.setText("Aguarde a operação em andamento.");return;}
-        if(adapter==null){status.setText("Este aparelho não possui NFC.");return;}
-        if(!adapter.isEnabled()){status.setText("Ative o NFC nas configurações.");startActivity(new Intent(Settings.ACTION_NFC_SETTINGS));return;}
-        if(transport.getSelectedItemPosition()==2&&!action.equals("detect")){
-            status.setText("O diagnóstico bruto não grava NDEF. Selecione Automático ou Leitor nativo.");return;
-        }
-        if(!readerActive&&!dispatchActive)configureTransport();
-        if(!readerActive&&!dispatchActive){status.setText("Não foi possível ativar o leitor NFC. Reabra o aplicativo.");return;}
-        pending=msg; repeat=again;batchIds.clear(); mode=action; result.setText("");
-        status.setText("Aguardando chip: aproxime da traseira e mantenha parado até a confirmação.");
-        timer.removeCallbacks(timeout);timer.postDelayed(timeout,25000);
+    private void openNfcSettings(){
+        if(busy)return;
+        try{startActivity(new Intent(Settings.ACTION_NFC_SETTINGS));}
+        catch(ActivityNotFoundException e){startActivity(new Intent(Settings.ACTION_WIRELESS_SETTINGS));}
     }
-    private void stopTransport(){
-        if(adapter==null)return;
-        if(dispatchActive)try{adapter.disableForegroundDispatch(this);}catch(Exception ignored){}
-        if(readerActive)try{adapter.disableReaderMode(this);}catch(Exception ignored){}
-        readerActive=false;dispatchActive=false;
-    }
-    private void configureTransport(){
-        if(!resumed||adapter==null||!adapter.isEnabled()||transport==null)return;
-        stopTransport();
-        int selected=transport.getSelectedItemPosition();
+    private void arm(Action action,NdefMessage message,boolean again){
+        if(busy){status.setText("Aguarde a operação em andamento.");return;}
+        finishScan();
+        if(adapter==null){status.setText("Este aparelho não possui NFC compatível.");return;}
+        if(!adapter.isEnabled()){status.setText("Ative o NFC nas configurações e tente novamente.");openNfcSettings();return;}
+        if(!resumed)return;
+        android.view.inputmethod.InputMethodManager keyboard=
+            (android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+        if(keyboard!=null)keyboard.hideSoftInputFromWindow(input.getWindowToken(),0);
+        input.clearFocus();
+        Scan next=new Scan(action,message,again);
+        scan=next;
+        result.setText("");
+        status.setText("Aproxime um chip da traseira do celular e mantenha-o parado.");
+        int flags=POLL_FLAGS;
+        // Skipping the NDEF probe is for hardware detection only: it hides NDEF technologies.
+        if(action==Action.DETECT)flags|=NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK;
         try{
-            if(selected==0){
-                Intent target=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                int flags=PendingIntent.FLAG_UPDATE_CURRENT;
-                if(Build.VERSION.SDK_INT>=31)flags|=PendingIntent.FLAG_MUTABLE;
-                PendingIntent delivery=PendingIntent.getActivity(this,0,target,flags);
-                adapter.enableForegroundDispatch(this,delivery,null,null);
-                dispatchActive=true;
-            }else{
-                int flags=NfcAdapter.FLAG_READER_NFC_A|NfcAdapter.FLAG_READER_NFC_B|NfcAdapter.FLAG_READER_NFC_F|NfcAdapter.FLAG_READER_NFC_V|NfcAdapter.FLAG_READER_NFC_BARCODE;
-                if(selected==2)flags|=NfcAdapter.FLAG_READER_SKIP_NDEF_CHECK;
-                Bundle extras=new Bundle();extras.putInt(NfcAdapter.EXTRA_READER_PRESENCE_CHECK_DELAY,250);
-                adapter.enableReaderMode(this,this,flags,extras);readerActive=true;
-            }
-            refreshRadio();
-        }catch(Exception e){if(status!=null)status.setText("Falha ao iniciar NFC: "+e.getClass().getSimpleName());}
+            adapter.enableReaderMode(this,tag->runOnUiThread(()->acceptTag(next,tag)),flags,null);
+            readerActive=true;
+            waitForTag();
+        }catch(RuntimeException e){
+            finishScan();
+            status.setText("Não foi possível iniciar o leitor NFC: "+e.getClass().getSimpleName());
+        }
+    }
+    private void waitForTag(){
+        timer.removeCallbacks(timeout);
+        timer.postDelayed(timeout,WAIT_MS);
+    }
+    private void finishScan(){
+        scan=null;
+        timer.removeCallbacks(timeout);
+        if(readerActive){
+            try{adapter.disableReaderMode(this);}catch(RuntimeException ignored){}
+            readerActive=false;
+        }
     }
     @Override protected void onResume(){
-        super.onResume();resumed=true;refreshRadio();configureTransport();
-        IntentFilter filter=new IntentFilter(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED);
-        if(!receiverRegistered){
+        super.onResume();resumed=true;refreshRadio();
+        if(adapter!=null&&!receiverRegistered){
+            IntentFilter filter=new IntentFilter(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED);
             if(Build.VERSION.SDK_INT>=33)registerReceiver(nfcState,filter,Context.RECEIVER_EXPORTED);
             else registerReceiver(nfcState,filter);
             receiverRegistered=true;
         }
     }
     @Override protected void onPause(){
-        resumed=false;stopTransport();
+        resumed=false;
+        if(scan!=null){
+            finishScan();
+            status.setText("Sessão interrompida. Escolha a operação novamente. Se estava gravando, leia o chip para conferir.");
+        }
         if(receiverRegistered){unregisterReceiver(nfcState);receiverRegistered=false;}
         super.onPause();
     }
-    @Override protected void onStop(){mode="idle";timer.removeCallbacks(timeout);super.onStop();}
     @Override protected void onDestroy(){timer.removeCallbacksAndMessages(null);worker.shutdown();super.onDestroy();}
-    @Override protected void onNewIntent(Intent intent){
-        super.onNewIntent(intent);
-        if(intent==null)return;
-        Tag tag;
-        if(Build.VERSION.SDK_INT>=33)tag=intent.getParcelableExtra(NfcAdapter.EXTRA_TAG,Tag.class);
-        else tag=intent.getParcelableExtra(NfcAdapter.EXTRA_TAG);
-        if(tag!=null)acceptTag(tag);
-    }
-    @Override public void onTagDiscovered(Tag tag){runOnUiThread(()->acceptTag(tag));}
-    private void acceptTag(Tag tag){
-        if(isFinishing()||isDestroyed())return;
-        detections++;String details=tagInfo(tag);
-        diagnostic.setText("Detecções nesta sessão: "+detections+"\n"+details);
-        String op=mode;
-        if(op.equals("idle")){
-            if(!busy.get())status.setText("Chip detectado. Escolha Ler ou Gravar e aproxime novamente.");
-            return;
+    private void acceptTag(Scan current,Tag tag){
+        if(!resumed||isFinishing()||isDestroyed()||scan!=current||busy)return;
+        String details=tagInfo(tag);
+        diagnostic.setText("Detecções nesta sessão: "+(++detections)+"\n"+details);
+        byte[] id=tag.getId();
+        String uid=id==null||id.length==0?null:Arrays.toString(id);
+        boolean verifying=current.verifyUid!=null;
+        if(verifying&&!current.verifyUid.equals(uid)){
+            status.setText("Para confirmar, aproxime o mesmo chip que acabou de gravar.");
+            waitForTag();return;
         }
-        if(!busy.compareAndSet(false,true))return;
-        timer.removeCallbacks(timeout);
-        NdefMessage msg=pending;boolean again=repeat;
-        String uid=Arrays.toString(tag.getId());
-        if(again&&batchIds.contains(uid)){busy.set(false);status.setText("Este chip já foi gravado. Aproxime outro.");timer.postDelayed(timeout,25000);return;}
-        status.setText("Chip detectado! Mantenha o celular próximo.");
-        worker.execute(()->processTag(tag,op,msg,again,uid,details));
+        if(!verifying&&uid!=null&&current.batch&&current.completed.contains(uid)){
+            status.setText("Este chip já foi gravado. Afaste-o e aproxime outro.");
+            waitForTag();return;
+        }
+        busy=true;timer.removeCallbacks(timeout);
+        status.setText("Chip detectado. Mantenha-o próximo.");
+        worker.execute(()->processTag(current,tag,uid,details,verifying));
     }
-    private void processTag(Tag tag,String op,NdefMessage msg,boolean again,String uid,String details){
-        String message,output=details;boolean success=false,verified=false;
+    private void processTag(Scan current,Tag tag,String uid,String details,boolean verifying){
+        String feedback,output=details;
+        boolean ok=false,needsRetap=false;
+        NdefMessage requested=current.message;
         try{
-            Ndef n=Ndef.get(tag);
-            if(op.equals("detect")){
-                message="Detecção física confirmada.";
-                output+="\n"+(n!=null?"NDEF disponível":NdefFormatable.get(tag)!=null?"Formatável como NDEF":"NDEF não informado neste modo ou chip incompatível.");
-                success=true;
-            }else if(op.equals("read")){
-                if(n==null){
-                    message="Chip detectado, sem conteúdo NDEF acessível.";
-                    output+="\n"+(NdefFormatable.get(tag)!=null?"Chip vazio ou formatável como NDEF.":"Chip não oferece NDEF ao Android. Verifique o tipo da tag.");
-                }else{
-                    try{n.connect();output+="\nTipo: "+n.getType()+"\nCapacidade: "+n.getMaxSize()+" bytes | "+(n.isWritable()?"regravável":"somente leitura")+"\n"+describe(n.getNdefMessage());}finally{n.close();}
-                    message="Leitura concluída.";
-                }
-                success=true;
-            }else{
-                if(msg==null)throw new IOException("Nenhum conteúdo selecionado.");
-                if(n!=null){
-                    try{
-                        n.connect();
-                        if(!n.isWritable())throw new IOException("Chip bloqueado contra gravação.");
-                        if(msg.toByteArray().length>n.getMaxSize())throw new IOException("Conteúdo excede a capacidade: "+n.getMaxSize()+" bytes.");
-                        n.writeNdefMessage(msg);
-                        NdefMessage check=n.getNdefMessage();
-                        if(check==null||!Arrays.equals(msg.toByteArray(),check.toByteArray()))throw new IOException("Gravação não confirmada. Leia novamente antes de usar.");
-                        verified=true;
-                    }finally{n.close();}
-                }else{
-                    NdefFormatable f=NdefFormatable.get(tag);
-                    if(f==null)throw new IOException("Chip detectado, mas não aceita NDEF pelo Android. Verifique se é NTAG213/215/216 ou outra tag NDEF compatível.");
-                    if(op.equals("erase"))throw new IOException("Chip não formatado.");
-                    try{f.connect();f.format(msg);}finally{f.close();}
-                }
-                success=true;output+="\n"+describe(msg);
-                message=verified?(op.equals("erase")?"Conteúdo apagado e verificado.":"NFC gravado e verificado!"): "Chip formatado e gravado. Retire e use Ler para confirmar.";
+            Ndef ndef=Ndef.get(tag);
+            switch(current.action){
+                case DETECT:
+                    feedback="Chip detectado. Para ver ou gravar o conteúdo, use Ler NFC ou Gravar NFC.";
+                    break;
+                case READ:
+                    if(ndef==null){
+                        feedback=NdefFormatable.get(tag)!=null
+                            ?"Chip detectado, ainda sem formato NDEF. Você pode gravar um link nele."
+                            :"Chip detectado, mas o Android não conseguiu ler conteúdo NDEF.";
+                    }else{
+                        try(Ndef connected=ndef){
+                            connected.connect();
+                            output+="\nTipo: "+connected.getType()+" | Capacidade: "+connected.getMaxSize()+" bytes | "
+                                +(connected.isWritable()?"regravável":"somente leitura")+"\n"+describe(connected.getNdefMessage());
+                        }
+                        feedback="Leitura concluída.";
+                    }
+                    break;
+                default:
+                    if(ndef!=null){
+                        try(Ndef connected=ndef){
+                            connected.connect();
+                            if(!verifying){
+                                if(!connected.isWritable())throw new IOException("Chip somente leitura ou bloqueado.");
+                                int capacity=connected.getMaxSize();
+                                if(requested.toByteArray().length>capacity)
+                                    throw new IOException("O conteúdo não cabe. Capacidade: "+capacity+" bytes.");
+                                connected.writeNdefMessage(requested);
+                            }
+                            if(!requested.equals(connected.getNdefMessage()))
+                                throw new IOException("Gravação não confirmada. Use Ler NFC antes de utilizar o chip.");
+                        }
+                        feedback=current.action==Action.ERASE?"Conteúdo apagado e verificado.":"NFC gravado e verificado!";
+                        output+="\n"+describe(requested);
+                    }else if(verifying){
+                        throw new IOException("O Android ainda não conseguiu reler o chip. Use Ler NFC antes de utilizá-lo.");
+                    }else{
+                        NdefFormatable format=NdefFormatable.get(tag);
+                        if(format==null)throw new IOException("Chip detectado, mas o Android não oferece gravação NDEF para ele. Para placas de links, use uma tag NDEF compatível, como NTAG213, 215 ou 216.");
+                        if(current.action==Action.ERASE)throw new IOException("Este chip ainda não tem formato NDEF.");
+                        try(NdefFormatable connected=format){
+                            connected.connect();connected.format(requested);
+                        }
+                        needsRetap=uid!=null;
+                        feedback=needsRetap
+                            ?"Chip formatado. Afaste e aproxime o mesmo chip para confirmar a gravação."
+                            :"Chip formatado, mas sem identificador para conferir automaticamente. Afaste-o e toque em Ler NFC.";
+                    }
             }
+            ok=!needsRetap&&(current.action!=Action.WRITE||ndef!=null);
+        }catch(TagLostException e){
+            feedback="Chip afastado cedo demais. Mantenha-o parado até a confirmação. Se tentou gravar, leia o chip antes de repetir.";
         }catch(Exception e){
-            message="Falha: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
-            if(e instanceof TagLostException)message="Chip afastado durante a operação. Aproxime e mantenha parado.";
+            feedback="Falha NFC: "+(e.getMessage()==null?e.getClass().getSimpleName():e.getMessage());
         }
-        final boolean ok=success;final String report=output, msgUi=message;
+        final boolean success=ok,retap=needsRetap;
+        final String report=output,display=feedback;
         runOnUiThread(()->{
-            busy.set(false);if(isFinishing()||isDestroyed())return;
-            boolean keep=ok&&again&&op.equals("write")&&!mode.equals("idle")&&resumed;
-            mode=keep?"write":"idle";
-            if(ok&&op.equals("write")){batchIds.add(uid);count++;counter.setText("Gravados nesta sessão: "+count);}
-            result.setText(report);status.setText(msgUi+(keep?" Retire o chip e aproxime o próximo.":""));
-            if(keep){timer.removeCallbacks(timeout);timer.postDelayed(timeout,25000);}
+            busy=false;
+            if(!resumed||scan!=current||isFinishing()||isDestroyed())return;
+            result.setText(report);
+            if(retap){
+                current.verifyUid=uid;
+                status.setText(display);
+                waitForTag();
+                return;
+            }
+            current.verifyUid=null;
+            if(success&&current.action==Action.WRITE){
+                if(uid!=null)current.completed.add(uid);
+                counter.setText("Gravados e verificados nesta sessão: "+(++count));
+            }
+            if(success&&current.batch&&uid!=null){
+                status.setText(display+" Afaste o chip e aproxime o próximo.");
+                waitForTag();
+            }else{
+                finishScan();
+                status.setText(display);
+            }
         });
     }
     private String describe(NdefMessage message){
