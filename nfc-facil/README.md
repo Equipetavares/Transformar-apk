@@ -1,4 +1,4 @@
-# Tavares NFC — Android 1.1.0
+# Tavares NFC — Android 1.2.0
 
 Aplicativo nativo, offline e sem conta ou assinatura. Escolha o tipo, cole o link e pressione Gravar NFC. Suporta links HTTP(S), avaliações Google (cole o link oficial), cartões digitais/link de bio, WhatsApp, Instagram e texto NDEF. Leia, regrave ou esvazie tags compatíveis. O modo em série permite gravar o mesmo conteúdo em várias tags.
 
@@ -11,3 +11,6 @@ Crie álbuns, importe várias fotos pelo seletor Android, visualize, mova ou exc
 JDK 17, Android SDK 35, Gradle 8.9. Na pasta nfc-facil: gradle :app:assembleDebug.
 GitHub Actions > Tavares NFC - APK > artefato nfc-facil-apk (ZIP contendo APK de teste).
 O APK debug é para instalação e testes, não para distribuição comercial. Para atualizações consistentes, configure uma chave de assinatura permanente. A compilação e os testes físicos precisam ser verificados.
+
+## Diagnóstico NFC 1.2
+Automático usa Foreground Dispatch e entrega a tag por onNewIntent. Leitor nativo NDEF usa Reader Mode; diagnóstico bruto desativa a descoberta NDEF apenas para testar presença física. O modo bruto não grava. O relatório apresenta UID, tecnologias e estado do adaptador. A gravação NDEF verifica tamanho, bloqueio e releitura; formatação requer confirmação posterior. Não há escrita de setores protegidos ou suporte a RFID 125 kHz.
